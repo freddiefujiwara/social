@@ -2354,13 +2354,23 @@ shareRevokeBtn.addEventListener("click", async () => {
   shareStatusEl.textContent = "無効化しました";
 });
 shareCopyBtn.addEventListener("click", async () => {
-  shareUrlEl.select();
+  const url = shareUrlEl.value;
+  if (!url) return;
+  let copied = false;
   try {
-    await navigator.clipboard.writeText(shareUrlEl.value);
-    shareStatusEl.textContent = "コピーしました";
+    await navigator.clipboard.writeText(url);
+    copied = true;
   } catch {
-    document.execCommand("copy");
+    shareUrlEl.focus();
+    shareUrlEl.select();
+    try { copied = document.execCommand("copy") === true; } catch { /* Manual copy remains available. */ }
   }
+  if (shareUrlEl.value !== url) return;
+  shareCopyBtn.textContent = copied ? "コピーしました" : "URLをコピー";
+  shareStatusEl.textContent = copied ? "" : "コピーできませんでした。URLを長押ししてコピーしてください。";
+  if (copied) setTimeout(() => {
+    if (shareUrlEl.value === url) shareCopyBtn.textContent = "URLをコピー";
+  }, 2000);
 });
 
 // Shown on the gate when a saved owner session turned out to be
