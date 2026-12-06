@@ -1,26 +1,26 @@
 # social
 
-freddiefujiwara.com のアクセス解析ページ（https://freddiefujiwara.com/social/）。GA4 の集計を social-gas 経由で表示する自分専用ダッシュボード。
+A private dashboard for [freddiefujiwara.com](https://freddiefujiwara.com/social/). It shows Google Analytics 4 (GA4) data from social-gas.
 
-## 画面の内容
+## What you can see
 
-- 直近28日の合計（表示回数・ユーザー・セッション）
-- 日別の表示回数の推移グラフ
-- ページ別 上位10件
-- 参照元（チャネル）上位8件
+- Total page views, users, and sessions for the last 28 days.
+- A chart of page views by day.
+- The top 10 pages.
+- The top 8 traffic channels.
 
-## 認証
+## Sign-in and sharing
 
-他のアプリ（health・asset・tweet）と同じ方式。
+This app uses the same sign-in setup as health, asset, and tweet.
 
-- Googleログイン（許可されたアカウント）でデータ表示と一時アクセスリンクの発行ができる
-- 一時アクセスリンク（`#share=...`、30日有効）ならログイン不要で開ける。再発行で旧リンクは無効になる
-- ログイン保持も asset と同じ方式：Google の ID トークンは localStorage（`ga-google-id-token`）、共有トークンの控えは sessionStorage（`ga-share-token`）に保存し、次回訪問時に復元する。ステージングは同一オリジンのため、キーに `:staging` を付けて本番と混ざらないようにしている
-- 認可の判定は social-gas 側で行い、クライアント側に許可メールの判定は持たせない
+- Sign in with an allowed Google account to see the data and create a temporary share link.
+- A share link (`#share=...`) lets someone open the dashboard without signing in. It lasts 30 days. Creating a new link disables the old one.
+- As in asset, the app saves the Google ID token in localStorage (`ga-google-id-token`) and a copy of the share token in sessionStorage (`ga-share-token`). It reads them again on your next visit. Staging runs on the same origin, so it adds `:staging` to these keys to keep staging and production separate.
+- Only social-gas checks whether an account is allowed. The browser does not check the list of allowed email addresses.
 
-## 開発とデプロイ
+## Develop and deploy
 
-- `npm test`：vitest 単体テスト
-- `npm run build`：本番ビルド（dist、ベース /social/、本番 social-gas に接続）
-- `npm run build:staging`：ステージングビルド（dist-staging、ベース /social/staging/、VITE_GAS_ENDPOINT で social-gas-staging に接続、VITE_STAGING=1 でバナー表示）
-- CI：PR ではステージングへだけデプロイされ単体テスト＋E2E（e2e/staging.check.js、APP=ga）がゲートになる。main へのマージで本番へデプロイ
+- `npm test` runs the Vitest unit tests.
+- `npm run build` builds production to `dist`. It uses `/social/` and connects to the production social-gas.
+- `npm run build:staging` builds staging to `dist-staging`. It uses `/social/staging/`. Set `VITE_GAS_ENDPOINT` to social-gas-staging and `VITE_STAGING=1` to show the staging banner.
+- A pull request deploys only to staging. The unit tests and end-to-end check (`e2e/staging.check.js`, `APP=ga`) must pass. Merging into `main` deploys to production.
