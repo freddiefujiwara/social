@@ -13,16 +13,6 @@ import {
   shareAction,
   exchangeSession,
   revokeSession,
-  totalsOf,
-  dailySeries,
-  fetchArticleTitles,
-  pageRanking,
-  fetchBlogMeta,
-  fetchTranslationStatus,
-  mergeBlogTitles,
-  blogArticleList,
-  blogScrollMap,
-  blogSpeedMap,
   fetchSnsDetail,
   SNS_DETAIL_PLATFORMS,
   mergeSnsDetail,
@@ -46,7 +36,6 @@ import {
   overviewKpis,
   topPostsByChannel,
   youtubeHistorySeries,
-  articleViewStats,
   formatCount,
   formatJstDateTime,
   snsInteractions,
@@ -56,6 +45,20 @@ import {
   captionHead,
   snsErrorNotes,
 } from "./api.js";
+import { totalsOf, dailySeries } from "./report-data.js";
+import {
+  fetchArticleTitles,
+  fetchBlogMeta,
+  fetchTranslationStatus,
+  mergeBlogTitles,
+} from "./blog-metadata.js";
+import {
+  pageRanking,
+  blogArticleList,
+  blogScrollMap,
+  blogSpeedMap,
+  articleViewStats,
+} from "./blog-report-data.js";
 import {
   buildLineChartSvg,
   buildBarChartSvg,
