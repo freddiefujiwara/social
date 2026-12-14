@@ -8,7 +8,6 @@ import {
   threadsPosts,
   sortMedia,
   captionHead,
-  formatCount,
   formatJstDateTime,
 } from "./api.js";
 import {
