@@ -5,17 +5,18 @@
 // shares the same page-row load.
 import { CONFIG } from "./config.js";
 import {
-  dimensionRanking,
-  blogArticlesByDate,
-  blogLanguageViews,
-  mergeBlogTitles,
-  blogGenreStats,
   formatCount,
   formatPercent,
   formatJstDateTime,
+} from "./api.js";
+import { dimensionRanking } from "./report-data.js";
+import {
+  blogArticlesByDate,
+  mergeBlogTitles,
   TRANSLATION_LANGS,
   translationAttention,
-} from "./api.js";
+} from "./blog-metadata.js";
+import { blogLanguageViews, blogGenreStats } from "./blog-report-data.js";
 import { buildLineChartSvg, formatDateLabel } from "./chart.js";
 import { sortGenreRows } from "./genres.js";
 import { genreTreemap } from "./treemap.js";
