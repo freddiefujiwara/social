@@ -35,3 +35,20 @@ export function registerWebMcpTools(tools, { scope = globalThis, signal } = {}) 
   }
   return controller;
 }
+
+// When the page's "hide numbers" (privacy) mode is on, the tools answer
+// with an error instead of the data, so an agent sees no more than the
+// screen shows. isHidden is checked on every call, so turning the mode
+// off on the page makes the tools answer again without re-registering.
+export const HIDDEN_ERROR =
+  'Numbers are hidden because the page is in hide-numbers mode. Turn it off on the page to let tools read them.';
+
+export function withPrivacyGuard(tools, isHidden) {
+  return tools.map((tool) => ({
+    ...tool,
+    execute: async (input, options) => {
+      if (isHidden()) return { error: HIDDEN_ERROR };
+      return tool.execute(input, options);
+    },
+  }));
+}

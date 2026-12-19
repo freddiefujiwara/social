@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { getModelContext, registerWebMcpTools } from "../src/webmcp.js";
+import { HIDDEN_ERROR, getModelContext, registerWebMcpTools, withPrivacyGuard } from "../src/webmcp.js";
 
 function fakeModelContext() {
   const calls = [];
@@ -82,5 +82,21 @@ describe("webmcp helper", () => {
     expect(mc.registerTool).toHaveBeenCalledTimes(2);
     expect(warn).toHaveBeenCalledTimes(2);
     warn.mockRestore();
+  });
+});
+
+describe("withPrivacyGuard", () => {
+  it("returns the hidden error while hidden and the data once shown again", async () => {
+    let hidden = true;
+    const execute = vi.fn(async (input) => ({ value: input.n }));
+    const [guarded] = withPrivacyGuard([{ name: "t", description: "d", execute }], () => hidden);
+    expect(guarded.name).toBe("t");
+    expect(guarded.description).toBe("d");
+    expect(await guarded.execute({ n: 1 })).toEqual({ error: HIDDEN_ERROR });
+    expect(execute).not.toHaveBeenCalled();
+    hidden = false;
+    const options = { signal: new AbortController().signal };
+    expect(await guarded.execute({ n: 2 }, options)).toEqual({ value: 2 });
+    expect(execute).toHaveBeenCalledWith({ n: 2 }, options);
   });
 });

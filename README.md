@@ -29,6 +29,8 @@ The dashboard registers read-only [WebMCP](https://developer.chrome.com/docs/ai/
 
 WebMCP is a Chrome origin trial: the tools work only with the Chrome flag on or with an origin-trial token, and other browsers ignore them. Code: `src/webmcp.js` (helper) and `src/webmcpTools.js` (tools).
 
+While the page's hide-numbers mode is on, every tool answers with an error instead of the data. A share-link view, which shows the numbers, does not count as hidden.
+
 ## Develop and deploy
 
 - `npm test` runs the Vitest unit tests.
