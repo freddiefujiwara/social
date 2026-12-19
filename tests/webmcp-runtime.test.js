@@ -863,6 +863,98 @@ describe("WebMCP tools across session changes (runtime)", () => {
     expect(sessionStorage.getItem("ga-share-token")).toBeFalsy();
   });
 
+  it("shows the expired screen without asking the bridge when the saved link is reloaded past its end time", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-19T00:00:00Z"));
+    vi.resetModules();
+    bootPage();
+    // A reload: the same share link is still in the address, and its
+    // saved copy carries an end time that has already passed.
+    window.history.replaceState(null, "", "/#share=share-old");
+    sessionStorage.setItem("ga-share-token", "share-old");
+    sessionStorage.setItem(
+      "ga-share-expires-at",
+      JSON.stringify({ token: "share-old", expiresAt: "2026-12-18T00:00:00Z" }),
+    );
+    const tools = installModelContext();
+    const calls = stubBridge({
+      validate: () => ({ ok: true, _share: { expires_at: "2099-01-01T00:00:00Z" } }),
+      bootstrap: () => payloadWithViews(1000),
+    });
+    await import("../src/main.js");
+    await until(() => !document.getElementById("share-expired").hidden);
+    await flush();
+    expect(calls).toEqual([]);
+    expect(document.getElementById("dashboard").hidden).toBe(true);
+    expect(sessionStorage.getItem("ga-share-token")).toBeFalsy();
+    expect((await tools.get("get_social_overview").execute({})).error).toBeTruthy();
+    expect(calls).toEqual([]);
+  });
+
+  it("keeps the saved end time when the saved link is reloaded before it ends", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-19T00:00:00Z"));
+    vi.resetModules();
+    bootPage();
+    window.history.replaceState(null, "", "/#share=share-a");
+    sessionStorage.setItem("ga-share-token", "share-a");
+    sessionStorage.setItem(
+      "ga-share-expires-at",
+      JSON.stringify({ token: "share-a", expiresAt: "2026-12-19T01:00:00Z" }),
+    );
+    const tools = installModelContext();
+    let validations = 0;
+    stubBridge({
+      // This bridge answers without an end time: the saved one holds.
+      validate: () => {
+        validations += 1;
+        // Saved again while the check runs, with the same end time.
+        expect(JSON.parse(sessionStorage.getItem("ga-share-expires-at"))).toEqual({
+          token: "share-a",
+          expiresAt: "2026-12-19T01:00:00Z",
+        });
+        return { ok: true };
+      },
+      bootstrap: () => payloadWithViews(1000),
+    });
+    await import("../src/main.js");
+    await until(blogLoaded);
+    expect(validations).toBe(1);
+    expect((await tools.get("get_social_overview").execute({})).blogLast28Days.views).toBe(1000);
+    vi.setSystemTime(new Date("2026-12-19T01:00:01Z"));
+    expect((await tools.get("get_social_overview").execute({})).error).toMatch(/expired/);
+    expect(document.getElementById("share-expired").hidden).toBe(false);
+  });
+
+  it("asks the bridge about a different link even when the saved one has ended", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-19T00:00:00Z"));
+    vi.resetModules();
+    bootPage();
+    window.history.replaceState(null, "", "/#share=share-new");
+    sessionStorage.setItem("ga-share-token", "share-old");
+    sessionStorage.setItem(
+      "ga-share-expires-at",
+      JSON.stringify({ token: "share-old", expiresAt: "2026-12-18T00:00:00Z" }),
+    );
+    installModelContext();
+    let validations = 0;
+    stubBridge({
+      validate: () => {
+        validations += 1;
+        return { ok: true, _share: { expires_at: "2026-12-19T02:00:00Z" } };
+      },
+      bootstrap: () => payloadWithViews(1000),
+    });
+    await import("../src/main.js");
+    await until(blogLoaded);
+    expect(validations).toBe(1);
+    expect(JSON.parse(sessionStorage.getItem("ga-share-expires-at"))).toEqual({
+      token: "share-new",
+      expiresAt: "2026-12-19T02:00:00Z",
+    });
+  });
+
   it("commits nothing when a share link expires between a fetch and its commit", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-19T00:00:00Z"));

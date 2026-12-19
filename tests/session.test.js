@@ -186,6 +186,31 @@ describe("bootEntry", () => {
     ).toEqual({ kind: "share", token: "share-tok", fromHash: false, expiresAt: "2026-12-20T00:00:00Z" });
   });
 
+  it("keeps the saved end time when the link in the address is the saved one (a reload)", () => {
+    expect(
+      bootEntry({
+        hashToken: "share-tok",
+        savedShareToken: "share-tok",
+        savedShareExpiresAt: "2026-12-20T00:00:00Z",
+      }),
+    ).toEqual({ kind: "share", token: "share-tok", fromHash: true, expiresAt: "2026-12-20T00:00:00Z" });
+    expect(
+      bootEntry({ hashToken: "share-tok", savedShareToken: "share-tok" }),
+    ).toEqual({ kind: "share", token: "share-tok", fromHash: true, expiresAt: null });
+  });
+
+  it("never gives a different link the saved link's end time", () => {
+    for (const hashToken of ["share-tok2", "share-to", "SHARE-TOK", " share-tok"]) {
+      expect(
+        bootEntry({
+          hashToken,
+          savedShareToken: "share-tok",
+          savedShareExpiresAt: "2026-12-20T00:00:00Z",
+        }),
+      ).toEqual({ kind: "share", token: hashToken, fromHash: true, expiresAt: null });
+    }
+  });
+
   it("reports no entry when nothing is saved", () => {
     expect(bootEntry()).toEqual({ kind: "none" });
     expect(bootEntry({})).toEqual({ kind: "none" });

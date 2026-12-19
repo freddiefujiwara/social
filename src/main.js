@@ -95,7 +95,6 @@ import {
   clearSavedIdToken,
   loadSavedShare,
   saveShare,
-  saveShareToken,
   clearSavedShareToken,
 } from "./session.js";
 import { isStagingBuild, showStagingBanner } from "./staging-banner.js";
@@ -2592,10 +2591,16 @@ async function enterWithShareToken(token, fromHash, savedExpiresAt = null) {
   // screen until it lands on the dashboard, the expired screen,
   // or (for a stale saved copy) the sign-in gate.
   showLoading();
-  if (!fromHash && expiryPassed(savedExpiresAt)) {
-    // The saved copy's end time has already passed: it is a stale
-    // copy, so it lands where one the bridge refuses lands.
+  if (expiryPassed(savedExpiresAt)) {
+    // The end time saved for this very token has already passed, so
+    // the bridge is not asked: the token lands where one the bridge
+    // refuses lands. A link opened (or reloaded) from the address
+    // shows the expired screen; a saved copy the sign-in gate.
     clearSavedShareToken();
+    if (fromHash) {
+      showExpired();
+      return;
+    }
     gateErrorEl.textContent = "";
     showGate();
     initGoogleSignIn();
@@ -2606,8 +2611,9 @@ async function enterWithShareToken(token, fromHash, savedExpiresAt = null) {
   const current = sessionTicket();
   if (fromHash) {
     // Keep a copy so reopening the app without the fragment (or a
-    // restored tab) can resume this session.
-    saveShareToken(token);
+    // restored tab) can resume this session. A reload of the saved
+    // link keeps the end time already saved for it.
+    saveShare(token, savedExpiresAt);
   }
   let result = null;
   try {

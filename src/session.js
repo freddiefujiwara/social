@@ -182,8 +182,9 @@ export function clearSavedShareToken(
  * share link opened just now, then the saved owner session, then
  * the sessionStorage copy of an earlier share link. A saved entry
  * carries the end time saved with it (null when unknown); a link
- * opened just now has none yet. Returns one of
- *   { kind: "share", token, fromHash: true, expiresAt: null }
+ * opened just now has none yet, unless it is the saved link itself
+ * (a reload), which keeps the saved end time. Returns one of
+ *   { kind: "share", token, fromHash: true, expiresAt }
  *   { kind: "session", token, expiresAt }
  *   { kind: "share", token, fromHash: false, expiresAt }
  *   { kind: "none" }
@@ -196,7 +197,15 @@ export function bootEntry({
   savedShareExpiresAt = null,
 } = {}) {
   if (hashToken) {
-    return { kind: "share", token: hashToken, fromHash: true, expiresAt: null };
+    // Reloading the page on the same link (the fragment still in the
+    // address) is not a new link: when the token in the fragment is
+    // exactly the saved one, it keeps the end time saved with it.
+    // Any other link starts with an unknown end time.
+    const expiresAt =
+      savedShareToken && hashToken === savedShareToken
+        ? savedShareExpiresAt ?? null
+        : null;
+    return { kind: "share", token: hashToken, fromHash: true, expiresAt };
   }
   if (savedSessionToken) {
     return { kind: "session", token: savedSessionToken, expiresAt: savedSessionExpiresAt ?? null };
