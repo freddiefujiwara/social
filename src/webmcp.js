@@ -48,7 +48,10 @@ export function withPrivacyGuard(tools, isHidden) {
     ...tool,
     execute: async (input, options) => {
       if (isHidden()) return { error: HIDDEN_ERROR };
-      return tool.execute(input, options);
+      const result = await tool.execute(input, options);
+      // The mode can be switched on while the data is being fetched.
+      if (isHidden()) return { error: HIDDEN_ERROR };
+      return result;
     },
   }));
 }

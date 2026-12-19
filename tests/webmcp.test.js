@@ -100,3 +100,21 @@ describe("withPrivacyGuard", () => {
     expect(execute).toHaveBeenCalledWith({ n: 2 }, options);
   });
 });
+
+describe("withPrivacyGuard while a call is in flight", () => {
+  it("drops the result when hide-numbers is switched on during the call", async () => {
+    let hidden = false;
+    let release;
+    const execute = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ value: 1 });
+        }),
+    );
+    const [guarded] = withPrivacyGuard([{ name: "t", execute }], () => hidden);
+    const pending = guarded.execute({});
+    hidden = true;
+    release();
+    expect(await pending).toEqual({ error: HIDDEN_ERROR });
+  });
+});
