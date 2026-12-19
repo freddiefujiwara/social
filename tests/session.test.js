@@ -7,9 +7,13 @@ import {
   clearSavedIdToken,
   clearSavedSessionToken,
   clearSavedShareToken,
+  loadSavedSession,
   loadSavedSessionToken,
+  loadSavedShare,
   loadSavedShareToken,
+  saveSession,
   saveSessionToken,
+  saveShare,
   saveShareToken,
   sessionKey,
 } from "../src/session.js";
@@ -150,13 +154,13 @@ describe("bootEntry", () => {
         savedSessionToken: "session-tok",
         savedShareToken: "share-tok",
       }),
-    ).toEqual({ kind: "share", token: "hash-tok", fromHash: true });
+    ).toEqual({ kind: "share", token: "hash-tok", fromHash: true, expiresAt: null });
   });
 
   it("restores the saved owner session next", () => {
     expect(
       bootEntry({ savedSessionToken: "session-tok", savedShareToken: "share-tok" }),
-    ).toEqual({ kind: "session", token: "session-tok" });
+    ).toEqual({ kind: "session", token: "session-tok", expiresAt: null });
   });
 
   it("falls back to the saved share copy", () => {
@@ -164,7 +168,22 @@ describe("bootEntry", () => {
       kind: "share",
       token: "share-tok",
       fromHash: false,
+      expiresAt: null,
     });
+  });
+
+  it("carries the end time saved with the restored entry", () => {
+    expect(
+      bootEntry({
+        savedSessionToken: "session-tok",
+        savedSessionExpiresAt: "2027-01-01T00:00:00Z",
+        savedShareToken: "share-tok",
+        savedShareExpiresAt: "2026-12-20T00:00:00Z",
+      }),
+    ).toEqual({ kind: "session", token: "session-tok", expiresAt: "2027-01-01T00:00:00Z" });
+    expect(
+      bootEntry({ savedShareToken: "share-tok", savedShareExpiresAt: "2026-12-20T00:00:00Z" }),
+    ).toEqual({ kind: "share", token: "share-tok", fromHash: false, expiresAt: "2026-12-20T00:00:00Z" });
   });
 
   it("reports no entry when nothing is saved", () => {
@@ -173,5 +192,51 @@ describe("bootEntry", () => {
     expect(
       bootEntry({ hashToken: "", savedSessionToken: "", savedShareToken: "" }),
     ).toEqual({ kind: "none" });
+  });
+});
+
+describe("saved end times", () => {
+  it("restores an owner session together with the end time saved with it", () => {
+    const storage = fakeStorage();
+    saveSession("tok-1", "2027-01-01T00:00:00Z", storage, false);
+    expect(loadSavedSession(storage, false)).toEqual({
+      token: "tok-1",
+      expiresAt: "2027-01-01T00:00:00Z",
+    });
+    clearSavedSessionToken(storage, false);
+    expect(loadSavedSession(storage, false)).toEqual({ token: "", expiresAt: null });
+  });
+
+  it("reads a token saved without an end time (an older build's) as unknown", () => {
+    const storage = fakeStorage();
+    storage.setItem("ga-session-token", "legacy-tok");
+    expect(loadSavedSession(storage, false)).toEqual({ token: "legacy-tok", expiresAt: null });
+    saveSessionToken("tok-2", storage, false);
+    expect(loadSavedSession(storage, false).expiresAt).toBeNull();
+  });
+
+  it("never pairs an end time with another token", () => {
+    const storage = fakeStorage();
+    saveSession("tok-1", "2027-01-01T00:00:00Z", storage, false);
+    // An older build writes a new token over it and leaves the end time.
+    storage.setItem("ga-session-token", "tok-2");
+    expect(loadSavedSession(storage, false)).toEqual({ token: "tok-2", expiresAt: null });
+    storage.setItem("ga-session-expires-at", "{not json");
+    expect(loadSavedSession(storage, false).expiresAt).toBeNull();
+  });
+
+  it("restores a share link together with its end time, per environment", () => {
+    const storage = fakeStorage();
+    saveShare("share-1", "2026-12-20T00:00:00Z", storage, false);
+    saveShare("share-s", "2026-12-21T00:00:00Z", storage, true);
+    expect(loadSavedShare(storage, false)).toEqual({
+      token: "share-1",
+      expiresAt: "2026-12-20T00:00:00Z",
+    });
+    expect(loadSavedShare(storage, true).expiresAt).toBe("2026-12-21T00:00:00Z");
+    saveShareToken("share-1", storage, false);
+    expect(loadSavedShare(storage, false).expiresAt).toBeNull();
+    clearSavedShareToken(storage, false);
+    expect(loadSavedShare(storage, false)).toEqual({ token: "", expiresAt: null });
   });
 });

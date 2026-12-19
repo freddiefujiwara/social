@@ -33,6 +33,8 @@ While the page's hide-numbers mode is on, every tool answers with an error inste
 
 The tools also answer with an error once the sign-in or share link has ended: after sign-out, when a share link's end time passes, or when the bridge refuses a saved sign-in. The page then clears what it loaded and shows the sign-in or expired screen, and a load that was still running for the old session is dropped, so a later sign-in never sees the earlier session's numbers.
 
+The sign-in and the share link are saved together with their end time and restored with it. A saved sign-in from before this change has no end time; for such a sign-in (or any whose end time is unknown) a tool does not answer from the loaded page but asks the bridge again and answers only from that fresh reply, and a refusal signs the page out.
+
 ## Develop and deploy
 
 - `npm test` runs the Vitest unit tests.

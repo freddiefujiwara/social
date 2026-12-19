@@ -89,16 +89,23 @@ import {
 } from "./share.js";
 import {
   bootEntry,
-  loadSavedSessionToken,
-  saveSessionToken,
+  loadSavedSession,
+  saveSession,
   clearSavedSessionToken,
   clearSavedIdToken,
-  loadSavedShareToken,
+  loadSavedShare,
+  saveShare,
   saveShareToken,
   clearSavedShareToken,
 } from "./session.js";
 import { isStagingBuild, showStagingBanner } from "./staging-banner.js";
-import { registerWebMcpTools, withPrivacyGuard, withSessionGuard } from "./webmcp.js";
+import {
+  SESSION_CHANGED_ERROR,
+  SESSION_EXPIRED_ERROR,
+  registerWebMcpTools,
+  withPrivacyGuard,
+  withSessionGuard,
+} from "./webmcp.js";
 import { createSocialWebMcpTools } from "./webmcpTools.js";
 import { createAutoRefresher } from "./auto-refresh.js";
 import {
@@ -107,7 +114,11 @@ import {
   setSectionLoading,
   setSectionFailed,
 } from "./section-status.js";
-import { overviewState, resetOverviewState } from "./overview-state.js";
+import {
+  initialOverviewState,
+  overviewState,
+  resetOverviewState,
+} from "./overview-state.js";
 import {
   countSpan,
   totalValueClass,
@@ -166,9 +177,12 @@ const shareExpiresEl = document.getElementById("share-expires");
 const shareStatusEl = document.getElementById("share-status");
 
 let sessionToken = null;
-// The owner session's end time, when the app knows it (the exchange
-// answer at sign-in carries it). A session restored from storage has
-// none here: its end is learned from the bridge refusing it.
+// The owner session's end time, when the app knows it: the exchange
+// answer at sign-in carries it, and it is saved and restored with the
+// token. A token saved by an older build (or an exchange answer
+// without one) leaves it unknown; WebMCP tools then ask the bridge
+// afresh instead of answering from loaded data (see
+// answerFreshWhenExpiryUnknown).
 let sessionExpiresAt = null;
 // Set when the page was opened via a temporary access link (#share=…).
 let shareToken = null;
@@ -255,12 +269,29 @@ const auth = () => ({ sessionToken, shareToken });
 // sign-out, a switch or the session's end is dropped, never shown
 // and never served to a WebMCP tool.
 
-function expiryPassed(expiresAt) {
+// An end time as epoch milliseconds; null when missing or unreadable.
+function expiryMs(expiresAt) {
   if (!expiresAt) {
-    return false;
+    return null;
   }
   const endMs = Date.parse(expiresAt);
-  return !Number.isNaN(endMs) && endMs <= Date.now();
+  return Number.isNaN(endMs) ? null : endMs;
+}
+
+function expiryPassed(expiresAt) {
+  const endMs = expiryMs(expiresAt);
+  return endMs !== null && endMs <= Date.now();
+}
+
+// Whether the session in effect has no known end time.
+function sessionExpiryUnknown() {
+  if (shareToken) {
+    return expiryMs(shareExpiresAt) === null;
+  }
+  if (sessionToken) {
+    return expiryMs(sessionExpiresAt) === null;
+  }
+  return false;
 }
 
 function sessionExpired() {
@@ -2423,7 +2454,7 @@ async function onSignedIn(credential) {
     session: result.session_token,
     expiresAt: result.expires_at ?? null,
   });
-  saveSessionToken(sessionToken);
+  saveSession(sessionToken, sessionExpiresAt);
   // Sign-in just succeeded, so the gate (and its button) must not
   // stay on screen while the dashboard loads.
   showLoading();
@@ -2556,12 +2587,22 @@ const SESSION_EXPIRED_TEXT =
 // Entry point. A share link skips sign-in entirely; without one, a
 // session saved by an earlier visit is restored before falling back
 // to the sign-in gate — the same arrangement as the asset app.
-async function enterWithShareToken(token, fromHash) {
+async function enterWithShareToken(token, fromHash, savedExpiresAt = null) {
   // Validation takes a network round-trip; stay on the loading
   // screen until it lands on the dashboard, the expired screen,
   // or (for a stale saved copy) the sign-in gate.
   showLoading();
-  switchSession({ share: token });
+  if (!fromHash && expiryPassed(savedExpiresAt)) {
+    // The saved copy's end time has already passed: it is a stale
+    // copy, so it lands where one the bridge refuses lands.
+    clearSavedShareToken();
+    gateErrorEl.textContent = "";
+    showGate();
+    initGoogleSignIn();
+    return;
+  }
+  // A restored copy starts with the end time saved with it.
+  switchSession({ share: token, expiresAt: savedExpiresAt });
   const current = sessionTicket();
   if (fromHash) {
     // Keep a copy so reopening the app without the fragment (or a
@@ -2578,7 +2619,10 @@ async function enterWithShareToken(token, fromHash) {
     return;
   }
   if (result && result.ok) {
-    shareExpiresAt = result._share ? result._share.expires_at : null;
+    shareExpiresAt =
+      (result._share && result._share.expires_at) || savedExpiresAt || null;
+    // Saved with its end time, so a restore knows when it ends.
+    saveShare(token, shareExpiresAt);
     loadDashboard();
     return;
   }
@@ -2625,28 +2669,36 @@ async function boot() {
   showLoading();
   // Drop any legacy saved Google ID token left by the old scheme.
   clearSavedIdToken();
+  const savedSession = loadSavedSession();
+  const savedShareCopy = loadSavedShare();
   const entry = bootEntry({
     hashToken: parseShareToken(window.location.hash),
-    savedSessionToken: loadSavedSessionToken(),
-    savedShareToken: loadSavedShareToken(),
+    savedSessionToken: savedSession.token,
+    savedSessionExpiresAt: savedSession.expiresAt,
+    savedShareToken: savedShareCopy.token,
+    savedShareExpiresAt: savedShareCopy.expiresAt,
   });
   if (entry.kind === "share") {
-    await enterWithShareToken(entry.token, entry.fromHash);
+    await enterWithShareToken(entry.token, entry.fromHash, entry.expiresAt);
     return;
   }
   if (entry.kind === "session") {
-    switchSession({ session: entry.token });
-    if (await loadDashboard()) {
-      return;
+    // The session comes back with the end time saved with it; one
+    // whose end has already passed is not tried at all.
+    if (!expiryPassed(entry.expiresAt)) {
+      switchSession({ session: entry.token, expiresAt: entry.expiresAt });
+      if (await loadDashboard()) {
+        return;
+      }
     }
     // The saved session expired or was rejected: drop it and fall
     // back to a saved share session, then to the gate.
     clearSavedSessionToken();
     switchSession();
     accountEl.textContent = "";
-    const savedShare = loadSavedShareToken();
-    if (savedShare) {
-      await enterWithShareToken(savedShare, false);
+    const savedShare = loadSavedShare();
+    if (savedShare.token) {
+      await enterWithShareToken(savedShare.token, false, savedShare.expiresAt);
       return;
     }
     // The visitor came back to a dead owner session: say why
@@ -2659,18 +2711,202 @@ async function boot() {
   probeAnonymous();
 }
 
+// --- WebMCP answers for a session with no known end time ---
+// A session restored from an older build's save (or one the bridge
+// gave no end time for) may have ended server-side without the page
+// knowing, so a tool does not answer from what is already loaded.
+// It asks the bridge again now — the bridge checks the session on
+// every request — and answers only from that fresh response, built
+// into a stand-alone copy of the state that the page never reads.
+// The fresh load follows the same session rules as every other load
+// (a ticket checked after each response), and a refusal ends the
+// session.
+const FRESH_LOAD_ERROR =
+  "Could not confirm the sign-in with the server. Try again in a moment.";
+
+const isSignedIn = () => Boolean(sessionToken || shareToken);
+
+async function settled(promise) {
+  try {
+    return await promise;
+  } catch {
+    return null;
+  }
+}
+
+async function loadFreshToolSource(toolName, input = {}) {
+  const current = sessionTicket();
+  // A response that refuses the session ends it, as on the page.
+  const refused = () => {
+    if (current()) {
+      endDeadSession();
+    }
+    return { error: SESSION_EXPIRED_ERROR };
+  };
+  let load = null;
+  try {
+    load = await fetchDashboardLoad();
+  } catch {
+    load = null;
+  }
+  if (!current()) {
+    return { error: SESSION_CHANGED_ERROR };
+  }
+  if (!load || !load.totals) {
+    return { error: FRESH_LOAD_ERROR };
+  }
+  // The sections this tool does not read are never awaited.
+  for (const value of Object.values(load)) {
+    if (value && typeof value.catch === "function") {
+      value.catch(() => {});
+    }
+  }
+  if (isAuthFailureResponse(load.totals)) {
+    return refused();
+  }
+  if (!load.totals.ok) {
+    return { error: FRESH_LOAD_ERROR };
+  }
+  const state = initialOverviewState();
+  state.gaTotals = totalsOf(load.totals);
+  let blogArticlesFresh = null;
+  // Each fresh response is checked for the session before it is used.
+  const take = async (promise) => {
+    const response = await settled(promise);
+    if (!current()) {
+      return { stop: { error: SESSION_CHANGED_ERROR } };
+    }
+    if (isAuthFailureResponse(response)) {
+      return { stop: refused() };
+    }
+    return { response };
+  };
+  if (toolName === "get_social_overview" || toolName === "list_sns_posts") {
+    const { stop, response } = await take(load.detailPromise);
+    if (stop) {
+      return stop;
+    }
+    state.detailSettled = true;
+    if (response && response.ok) {
+      const merged = mergeSnsDetail(null, response, state.detailScopes);
+      state.detail = merged.detail;
+      state.detailScopes = merged.loadedScopes;
+    } else {
+      state.detailFailed = true;
+    }
+    const platform = input.platform;
+    if (
+      toolName === "list_sns_posts" &&
+      state.detail &&
+      SNS_DETAIL_PLATFORMS.includes(platform) &&
+      !state.detailScopes[platform]
+    ) {
+      const scoped = await take(
+        fetchSnsDetail(CONFIG.GAS_ENDPOINT, auth(), undefined, platform),
+      );
+      if (scoped.stop) {
+        return scoped.stop;
+      }
+      if (scoped.response && scoped.response.ok) {
+        const merged = mergeSnsDetail(state.detail, scoped.response, state.detailScopes);
+        state.detail = merged.detail;
+        state.detailScopes = merged.loadedScopes;
+      }
+    }
+  }
+  if (toolName === "get_follower_history") {
+    const { stop, response } = await take(load.historyPromise);
+    if (stop) {
+      return stop;
+    }
+    state.historySettled = true;
+    state.historyFailed = !(response && response.ok);
+    state.historyRows = snsHistoryRows(response);
+  }
+  if (toolName === "list_blog_articles") {
+    const pages = await take(load.pagesPromise);
+    if (pages.stop) {
+      return pages.stop;
+    }
+    if (!pages.response || pages.response.ok === false) {
+      state.blogFailed = true;
+    } else {
+      const scroll = await take(load.scrollPromise);
+      if (scroll.stop) {
+        return scroll.stop;
+      }
+      const speed = await take(load.speedPromise);
+      if (speed.stop) {
+        return speed.stop;
+      }
+      // The titles and tags are public blog metadata (no auth).
+      const [rssTitles, meta] = await Promise.all([
+        settled(fetchArticleTitles(CONFIG.BLOG_RSS_URL)),
+        settled(fetchBlogMeta(CONFIG.BLOG_TITLES_URL)),
+      ]);
+      if (!current()) {
+        return { error: SESSION_CHANGED_ERROR };
+      }
+      const mapOf = (build, response) => {
+        try {
+          return build(response);
+        } catch {
+          return new Map();
+        }
+      };
+      blogArticlesFresh = blogArticleList(
+        pages.response,
+        meta ? meta.tags : null,
+        mergeBlogTitles(meta ? meta.titles : null, rssTitles),
+        CONFIG.SITE_ORIGIN,
+        mapOf(blogScrollMap, scroll.response),
+        mapOf(blogSpeedMap, speed.response),
+      );
+    }
+  }
+  if (!current()) {
+    return { error: SESSION_CHANGED_ERROR };
+  }
+  return { state, blogArticles: blogArticlesFresh };
+}
+
+function answerFreshWhenExpiryUnknown(tools) {
+  return tools.map((tool) => ({
+    ...tool,
+    execute: async (input, options) => {
+      if (!isSignedIn() || !sessionExpiryUnknown()) {
+        return tool.execute(input, options);
+      }
+      const source = await loadFreshToolSource(tool.name, input);
+      if (source.error) {
+        return { error: source.error };
+      }
+      const fresh = createSocialWebMcpTools({
+        state: source.state,
+        getBlogArticles: () => source.blogArticles,
+        isSignedIn,
+      }).find((candidate) => candidate.name === tool.name);
+      return fresh.execute(input, options);
+    },
+  }));
+}
+
 // WebMCP: expose read-only tools to AI agents in the browser (no-op
-// where the browser has no modelContext). They read the state the
-// dashboard already loaded; the page lives as long as the tools.
+// where the browser has no modelContext). With a known session end
+// time they read the state the dashboard already loaded; without one
+// they answer from a fresh request (above). The page lives as long
+// as the tools.
 registerWebMcpTools(
   withSessionGuard(
     withPrivacyGuard(
-      createSocialWebMcpTools({
-        state: overviewState,
-        getBlogArticles: () => (blogArticlesLoaded ? blogArticles : null),
-        ensurePlatformScope,
-        isSignedIn: () => Boolean(sessionToken || shareToken),
-      }),
+      answerFreshWhenExpiryUnknown(
+        createSocialWebMcpTools({
+          state: overviewState,
+          getBlogArticles: () => (blogArticlesLoaded ? blogArticles : null),
+          ensurePlatformScope,
+          isSignedIn,
+        }),
+      ),
       maskingOn,
     ),
     // The key is the session epoch, so any sign-out, switch or end

@@ -5,7 +5,7 @@
 // topPostsPendingText) instead of a bare "—", and carries no
 // change line.
 
-function initialOverviewState() {
+export function initialOverviewState() {
   return {
     gaTotals: null,
     detail: null,
