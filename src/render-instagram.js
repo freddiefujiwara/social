@@ -170,7 +170,6 @@ export function createInstagramRenderer({ fillTotalBoxes, fillHistoryPending }) 
   // dates the current window covers. Column headers sort the rows,
   // and the tiles / average bars follow the same rows.
   
-  let snsDetail = null;
   let genreSort = { key: "totalViews", dir: "desc" };
   let genrePeriod = "all";
   let genreControlsWired = false;
@@ -197,20 +196,20 @@ export function createInstagramRenderer({ fillTotalBoxes, fillHistoryPending }) 
         } else {
           genreSort = { key, dir: "desc" };
         }
-        renderGenreTable(snsDetail);
+        renderGenreTable();
       });
     });
     const select = document.getElementById("sns-genre-period");
     select.addEventListener("change", () => {
       genrePeriod = select.value;
-      renderGenreTable(snsDetail);
+      renderGenreTable();
     });
   }
   
   // Per-genre rollup of the posts in the selected period window:
   // one row per genre that has at least one post. The top post
   // links out to Instagram.
-  function renderGenreTable(detail) {
+  function renderGenreTable() {
     const media = filterMediaByPeriod(snsMediaRows, genrePeriod);
     const rows = sortGenreRows(
       genreStatsForMedia(media),
@@ -510,7 +509,6 @@ export function createInstagramRenderer({ fillTotalBoxes, fillHistoryPending }) 
     snsMediaRows = Array.isArray(detail?.instagram?.recent_media)
       ? detail.instagram.recent_media.map(withWatchRate)
       : [];
-    snsDetail = detail;
     const mediaRange = mediaDateRange(snsMediaRows);
     const mediaRangeEl = document.getElementById("sns-media-range");
     mediaRangeEl.textContent = "";
@@ -526,7 +524,7 @@ export function createInstagramRenderer({ fillTotalBoxes, fillHistoryPending }) 
     wireMediaSort();
     renderMediaTable();
     wireGenreControls();
-    renderGenreTable(detail);
+    renderGenreTable();
   }
 
   // The per-post genre filter as the auto-refresh keeps it:
