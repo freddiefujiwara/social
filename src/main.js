@@ -98,6 +98,8 @@ import {
   clearSavedShareToken,
 } from "./session.js";
 import { isStagingBuild, showStagingBanner } from "./staging-banner.js";
+import { registerWebMcpTools } from "./webmcp.js";
+import { createSocialWebMcpTools } from "./webmcpTools.js";
 import { createAutoRefresher } from "./auto-refresh.js";
 import {
   SECTION_LOADING_TEXT,
@@ -801,6 +803,9 @@ async function fillBlogPages(pagesPromise, titlesPromise, metaPromise, speedProm
 // すべて, exactly like the media table.
 
 let blogArticles = [];
+// Whether blogArticles has been built from a landed report (read by
+// the WebMCP tools, which must not mistake "not yet" for "none").
+let blogArticlesLoaded = false;
 let blogArticleSort = { key: "views", dir: "desc", wired: false };
 // The per-article table's genre filter: null shows every
 // article (the すべて button).
@@ -915,6 +920,7 @@ function renderBlogArticles(pagesResponse, meta, rssTitles, scrollMap, speedMap)
     scrollMap,
     speedMap,
   );
+  blogArticlesLoaded = true;
   const articleRangeEl = document.getElementById("blog-article-range");
   articleRangeEl.textContent = "";
   if (blogArticles.length) {
@@ -2482,5 +2488,17 @@ async function boot() {
   }
   probeAnonymous();
 }
+
+// WebMCP: expose read-only tools to AI agents in the browser (no-op
+// where the browser has no modelContext). They read the state the
+// dashboard already loaded; the page lives as long as the tools.
+registerWebMcpTools(
+  createSocialWebMcpTools({
+    state: overviewState,
+    getBlogArticles: () => (blogArticlesLoaded ? blogArticles : null),
+    ensurePlatformScope,
+    isSignedIn: () => Boolean(sessionToken || shareToken),
+  }),
+);
 
 boot();
