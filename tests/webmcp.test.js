@@ -1,0 +1,86 @@
+import { describe, expect, it, vi } from "vitest";
+import { getModelContext, registerWebMcpTools } from "../src/webmcp.js";
+
+function fakeModelContext() {
+  const calls = [];
+  return {
+    calls,
+    registerTool: vi.fn((tool, options) => {
+      calls.push({ tool, options });
+    }),
+  };
+}
+
+const tools = [
+  { name: "a", execute: async () => ({}) },
+  { name: "b", execute: async () => ({}) },
+];
+
+describe("webmcp helper", () => {
+  it("does nothing when the browser has no modelContext", () => {
+    expect(getModelContext({ document: {}, navigator: {} })).toBeNull();
+    expect(getModelContext(undefined)).toBeNull();
+    expect(registerWebMcpTools(tools, { scope: { document: {}, navigator: {} } })).toBeNull();
+  });
+
+  it("ignores a modelContext without registerTool", () => {
+    expect(getModelContext({ document: { modelContext: {} } })).toBeNull();
+  });
+
+  it("prefers document.modelContext over navigator.modelContext", () => {
+    const fromDocument = fakeModelContext();
+    const fromNavigator = fakeModelContext();
+    const scope = { document: { modelContext: fromDocument }, navigator: { modelContext: fromNavigator } };
+    expect(getModelContext(scope)).toBe(fromDocument);
+    registerWebMcpTools(tools, { scope });
+    expect(fromDocument.registerTool).toHaveBeenCalledTimes(2);
+    expect(fromNavigator.registerTool).not.toHaveBeenCalled();
+  });
+
+  it("falls back to navigator.modelContext", () => {
+    const fromNavigator = fakeModelContext();
+    expect(getModelContext({ document: {}, navigator: { modelContext: fromNavigator } })).toBe(fromNavigator);
+  });
+
+  it("registers every tool with one abort signal", () => {
+    const mc = fakeModelContext();
+    const controller = registerWebMcpTools(tools, { scope: { document: { modelContext: mc } } });
+    expect(mc.calls.map((call) => call.tool.name)).toEqual(["a", "b"]);
+    expect(mc.calls[0].options.signal).toBe(controller.signal);
+    expect(controller.signal.aborted).toBe(false);
+    controller.abort();
+    expect(mc.calls[1].options.signal.aborted).toBe(true);
+  });
+
+  it("aborts when the caller's signal aborts (or already has)", () => {
+    const mc = fakeModelContext();
+    const outer = new AbortController();
+    const controller = registerWebMcpTools(tools, { scope: { document: { modelContext: mc } }, signal: outer.signal });
+    expect(controller.signal.aborted).toBe(false);
+    outer.abort();
+    expect(controller.signal.aborted).toBe(true);
+
+    const already = new AbortController();
+    already.abort();
+    const second = registerWebMcpTools(tools, { scope: { document: { modelContext: mc } }, signal: already.signal });
+    expect(second.signal.aborted).toBe(true);
+  });
+
+  it("keeps going when one registration throws or rejects", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const mc = {
+      registerTool: vi
+        .fn()
+        .mockImplementationOnce(() => {
+          throw new Error("bad");
+        })
+        .mockImplementationOnce(() => Promise.reject(new Error("later"))),
+    };
+    registerWebMcpTools(tools, { scope: { document: { modelContext: mc } } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mc.registerTool).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+});
