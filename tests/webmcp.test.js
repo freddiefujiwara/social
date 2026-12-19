@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { HIDDEN_ERROR, getModelContext, registerWebMcpTools, withPrivacyGuard } from "../src/webmcp.js";
+import { HIDDEN_ERROR, getModelContext, registerWebMcpTools, withPrivacyGuard, SESSION_CHANGED_ERROR, withSessionGuard } from "../src/webmcp.js";
 
 function fakeModelContext() {
   const calls = [];
@@ -116,5 +116,39 @@ describe("withPrivacyGuard while a call is in flight", () => {
     hidden = true;
     release();
     expect(await pending).toEqual({ error: HIDDEN_ERROR });
+  });
+});
+
+describe("withSessionGuard", () => {
+  it("refuses when signed out and drops a result fetched for an ended session", async () => {
+    let key = "";
+    let release;
+    const execute = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ value: 1 });
+        }),
+    );
+    const [guarded] = withSessionGuard([{ name: "t", description: "d", execute }], () => key);
+    expect(guarded.description).toBe("d");
+    expect(await guarded.execute({})).toEqual({ error: SESSION_CHANGED_ERROR });
+    expect(execute).not.toHaveBeenCalled();
+
+    key = "session-a";
+    let pending = guarded.execute({});
+    key = "";
+    release();
+    expect(await pending).toEqual({ error: SESSION_CHANGED_ERROR });
+
+    key = "session-a";
+    pending = guarded.execute({});
+    key = "session-b";
+    release();
+    expect(await pending).toEqual({ error: SESSION_CHANGED_ERROR });
+
+    key = "session-a";
+    pending = guarded.execute({ x: 1 });
+    release();
+    expect(await pending).toEqual({ value: 1 });
   });
 });

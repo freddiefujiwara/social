@@ -98,7 +98,7 @@ import {
   clearSavedShareToken,
 } from "./session.js";
 import { isStagingBuild, showStagingBanner } from "./staging-banner.js";
-import { registerWebMcpTools, withPrivacyGuard } from "./webmcp.js";
+import { registerWebMcpTools, withPrivacyGuard, withSessionGuard } from "./webmcp.js";
 import { createSocialWebMcpTools } from "./webmcpTools.js";
 import { createAutoRefresher } from "./auto-refresh.js";
 import {
@@ -2493,14 +2493,17 @@ async function boot() {
 // where the browser has no modelContext). They read the state the
 // dashboard already loaded; the page lives as long as the tools.
 registerWebMcpTools(
-  withPrivacyGuard(
-    createSocialWebMcpTools({
-      state: overviewState,
-      getBlogArticles: () => (blogArticlesLoaded ? blogArticles : null),
-      ensurePlatformScope,
-      isSignedIn: () => Boolean(sessionToken || shareToken),
-    }),
-    maskingOn,
+  withSessionGuard(
+    withPrivacyGuard(
+      createSocialWebMcpTools({
+        state: overviewState,
+        getBlogArticles: () => (blogArticlesLoaded ? blogArticles : null),
+        ensurePlatformScope,
+        isSignedIn: () => Boolean(sessionToken || shareToken),
+      }),
+      maskingOn,
+    ),
+    () => sessionToken || shareToken || "",
   ),
 );
 
