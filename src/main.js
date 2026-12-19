@@ -107,7 +107,7 @@ import {
   setSectionLoading,
   setSectionFailed,
 } from "./section-status.js";
-import { overviewState } from "./overview-state.js";
+import { overviewState, resetOverviewState } from "./overview-state.js";
 import {
   countSpan,
   totalValueClass,
@@ -166,9 +166,17 @@ const shareExpiresEl = document.getElementById("share-expires");
 const shareStatusEl = document.getElementById("share-status");
 
 let sessionToken = null;
+// The owner session's end time, when the app knows it (the exchange
+// answer at sign-in carries it). A session restored from storage has
+// none here: its end is learned from the bridge refusing it.
+let sessionExpiresAt = null;
 // Set when the page was opened via a temporary access link (#share=…).
 let shareToken = null;
 let shareExpiresAt = null;
+// Moves on every session change (sign-in, sign-out, a share link, a
+// session that expired or was refused). A load remembers the value it
+// started under and keeps its result only while it is unchanged.
+let sessionEpoch = 0;
 
 let theme = resolveTheme(localStorage.getItem(THEME_KEY));
 applyTheme(document.documentElement, themeBtn, theme);
@@ -237,6 +245,83 @@ privacyBtn.addEventListener("click", () => {
 renderPrivacy();
 
 const auth = () => ({ sessionToken, shareToken });
+
+// --- Session lifetime ---
+// What was loaded belongs to the session it was loaded for. Every
+// change of session goes through switchSession, which moves the
+// epoch, stops the auto-refresh and clears the loaded data; every
+// load takes a sessionTicket when it starts and commits its result
+// only while the ticket still holds, so a response that lands after
+// sign-out, a switch or the session's end is dropped, never shown
+// and never served to a WebMCP tool.
+
+function expiryPassed(expiresAt) {
+  if (!expiresAt) {
+    return false;
+  }
+  const endMs = Date.parse(expiresAt);
+  return !Number.isNaN(endMs) && endMs <= Date.now();
+}
+
+function sessionExpired() {
+  if (shareToken) {
+    return expiryPassed(shareExpiresAt);
+  }
+  if (sessionToken) {
+    return expiryPassed(sessionExpiresAt);
+  }
+  return false;
+}
+
+function switchSession({ session = null, share = null, expiresAt = null } = {}) {
+  sessionEpoch += 1;
+  sessionToken = session;
+  sessionExpiresAt = session ? expiresAt : null;
+  shareToken = share;
+  shareExpiresAt = share ? expiresAt : null;
+  snsAutoRefresher.stop();
+  resetOverviewState(overviewState);
+  blogArticles = [];
+  blogArticlesLoaded = false;
+}
+
+// The session in effect ended on its own (its end time passed, or
+// the bridge refused it): the page lands where a dead session lands
+// at boot — the expired screen for a share link, the sign-in gate
+// for an owner session.
+function endDeadSession() {
+  const wasShare = Boolean(shareToken);
+  switchSession();
+  renderPrivacy();
+  if (wasShare) {
+    clearSavedShareToken();
+    showExpired();
+    return;
+  }
+  clearSavedSessionToken();
+  accountEl.textContent = "";
+  gateErrorEl.textContent = SESSION_EXPIRED_TEXT;
+  showGate();
+  initGoogleSignIn();
+}
+
+// Whether the session in effect has ended by its end time; one that
+// has is ended on the spot. Used before a tool answers and by every
+// load before it commits.
+function checkSessionExpired() {
+  if (!sessionExpired()) {
+    return false;
+  }
+  endDeadSession();
+  return true;
+}
+
+// Taken when a load starts: the returned check holds while the same
+// session is still in effect and has not expired.
+function sessionTicket() {
+  const epoch = sessionEpoch;
+  return () => epoch === sessionEpoch && !checkSessionExpired();
+}
 
 // --- Dashboard tabs ---
 // The selected tab lives in the URL path ("/social/instagram").
@@ -490,7 +575,12 @@ async function fetchDashboardLoad() {
   };
 }
 
+// Resolves true when the dashboard came up, false when the session
+// was refused — and true as well when the session ended or changed
+// while loading: whoever ended it has already put the page where it
+// belongs, so the caller has nothing left to do.
 async function loadDashboard() {
+  const current = sessionTicket();
   // The session kind is settled by the time the dashboard loads:
   // restate the privacy masking for it (a share session suspends
   // masking and hides the toggle).
@@ -519,6 +609,9 @@ async function loadDashboard() {
   // (that payload doubles as the auth verdict), and the other
   // sections fill in as their own responses arrive.
   const load = await fetchDashboardLoad();
+  if (!current()) {
+    return true;
+  }
   const totals = load.totals;
   if (!totals.ok) {
     if (shareToken) {
@@ -589,6 +682,7 @@ function loadBlogSections(
   scrollPromise,
   translationPromise,
 ) {
+  const current = sessionTicket();
   const dailyChartEl = document.getElementById("daily-chart");
   const sourcesEl = document.getElementById("top-sources");
   const translationEl = document.getElementById("blog-translation-status");
@@ -612,13 +706,16 @@ function loadBlogSections(
   // line when it does not, independently of the GA-fed sections.
   translationPromise
     .then((status) => {
+      if (!current()) {
+        return;
+      }
       if (!status) {
         setSectionFailed(translationEl);
         return;
       }
       renderBlogTranslationStatus(status);
     })
-    .catch(() => setSectionFailed(translationEl));
+    .catch(() => current() && setSectionFailed(translationEl));
   // The two KPI boxes the page rows feed (the article count and
   // the per-article average) wait on the same load: they show
   // the loading wording, without the masking class — the
@@ -640,7 +737,7 @@ function loadBlogSections(
   let dailyOutcome = null;
   let dailyTitles = null;
   const renderDailyChart = () => {
-    if (!dailyOutcome || !dailyTitles) {
+    if (!dailyOutcome || !dailyTitles || !current()) {
       return;
     }
     if (!dailyOutcome.ok) {
@@ -673,13 +770,16 @@ function loadBlogSections(
     });
   sourcesPromise
     .then((sources) => {
+      if (!current()) {
+        return;
+      }
       if (!sources || sources.ok === false) {
         setSectionFailed(sourcesEl);
         return;
       }
       renderRanking("top-sources", sources, 8);
     })
-    .catch(() => setSectionFailed(sourcesEl));
+    .catch(() => current() && setSectionFailed(sourcesEl));
   fillBlogPages(pagesPromise, titlesPromise, metaPromise, speedPromise, scrollPromise);
 }
 
@@ -706,6 +806,7 @@ function settleBlogPagesFailed() {
 // two title sources — so they land together, when the slowest
 // of the three arrives.
 async function fillBlogPages(pagesPromise, titlesPromise, metaPromise, speedPromise, scrollPromise) {
+  const current = sessionTicket();
   let pages;
   let rssTitles;
   let meta;
@@ -716,7 +817,12 @@ async function fillBlogPages(pagesPromise, titlesPromise, metaPromise, speedProm
       metaPromise,
     ]);
   } catch {
-    settleBlogPagesFailed();
+    if (current()) {
+      settleBlogPagesFailed();
+    }
+    return;
+  }
+  if (!current()) {
     return;
   }
   if (!pages || pages.ok === false) {
@@ -771,6 +877,9 @@ async function fillBlogPages(pagesPromise, titlesPromise, metaPromise, speedProm
     } catch {
       speedMap = new Map();
     }
+  }
+  if (!current()) {
+    return;
   }
   renderBlogArticles(pages, meta, titles, scrollMap, speedMap);
   // The blog KPI row gains the article count and the per-article
@@ -1898,6 +2007,7 @@ async function ensurePlatformScope(platform) {
   ) {
     return;
   }
+  const current = sessionTicket();
   overviewState.detailScopeLoading[platform] = true;
   overviewState.detailScopeFailed[platform] = false;
   // A retry after a failure first lifts the gated sections back
@@ -1910,6 +2020,17 @@ async function ensurePlatformScope(platform) {
       undefined,
       platform,
     );
+    // A response for a session that has since ended is dropped (the
+    // switch already cleared the state it would have landed on).
+    if (!current()) {
+      return;
+    }
+    // The bridge refusing the session is how a restored owner
+    // session's end shows up: end it here too.
+    if (isAuthFailureResponse(response)) {
+      endDeadSession();
+      return;
+    }
     if (!response || !response.ok) {
       throw new Error("SNSデータを取得できませんでした");
     }
@@ -1917,6 +2038,9 @@ async function ensurePlatformScope(platform) {
     overviewState.detailScopeLoading[platform] = false;
     renderSnsKeepingGenreFilter(merged);
   } catch {
+    if (!current()) {
+      return;
+    }
     overviewState.detailScopeLoading[platform] = false;
     overviewState.detailScopeFailed[platform] = true;
     renderSnsKeepingGenreFilter(overviewState.detail);
@@ -1940,6 +2064,7 @@ function renderInstagramMediaPending() {
 }
 
 async function loadSns(detailPromise) {
+  const current = sessionTicket();
   snsStatusEl.textContent = "読み込み中…";
   snsBodyEl.hidden = true;
   const youtubeStatusEl = document.getElementById("youtube-status");
@@ -1957,6 +2082,9 @@ async function loadSns(detailPromise) {
   try {
     const detail = await (detailPromise ??
       fetchSnsDetail(CONFIG.GAS_ENDPOINT, auth(), undefined, "overview"));
+    if (!current()) {
+      return;
+    }
     if (!detail || !detail.ok) {
       const message =
         (detail && detail.error) || "SNSデータを取得できませんでした";
@@ -1976,6 +2104,9 @@ async function loadSns(detailPromise) {
       void ensurePlatformScope(activeTabId);
     }
   } catch {
+    if (!current()) {
+      return;
+    }
     snsStatusEl.textContent = "SNSデータを取得できませんでした";
     youtubeStatusEl.textContent = "SNSデータを取得できませんでした";
     threadsStatusEl.textContent = "SNSデータを取得できませんでした";
@@ -2047,6 +2178,7 @@ function renderSnsHistory(response) {
 // loading line; a failed load ends them on the failure line,
 // distinct from a history that is genuinely still empty.
 async function loadSnsHistory(historyPromise) {
+  const current = sessionTicket();
   const historyEl = document.getElementById("sns-history");
   setSectionLoading(historyEl);
   let response = null;
@@ -2059,6 +2191,9 @@ async function loadSnsHistory(historyPromise) {
     }
   } catch {
     failed = true;
+  }
+  if (!current()) {
+    return;
   }
   if (!failed) {
     applySnsHistory(response);
@@ -2123,6 +2258,13 @@ function applySnsHistory(response) {
 // snapshot no longer carries that genre).
 
 async function refreshSnsData() {
+  // A session past its end time is ended here rather than refreshed,
+  // so a share link left open moves to the expired screen within one
+  // cycle of its end.
+  const current = sessionTicket();
+  if (!current()) {
+    return;
+  }
   const historyPromise = fetchSnsHistory(CONFIG.GAS_ENDPOINT, auth());
   historyPromise.catch(() => {});
   // The detail refresh follows the scopes the page already
@@ -2146,6 +2288,13 @@ async function refreshSnsData() {
     } catch {
       detail = null;
     }
+    if (!current()) {
+      return;
+    }
+    if (isAuthFailureResponse(detail)) {
+      endDeadSession();
+      return;
+    }
     if (detail && detail.ok) {
       merged = applyDetailResponse(detail);
     }
@@ -2157,6 +2306,13 @@ async function refreshSnsData() {
         ),
       ),
     );
+    if (!current()) {
+      return;
+    }
+    if (responses.some(isAuthFailureResponse)) {
+      endDeadSession();
+      return;
+    }
     for (const response of responses) {
       if (response && response.ok) {
         merged = applyDetailResponse(response);
@@ -2171,6 +2327,13 @@ async function refreshSnsData() {
     history = await historyPromise;
   } catch {
     history = null;
+  }
+  if (!current()) {
+    return;
+  }
+  if (isAuthFailureResponse(history)) {
+    endDeadSession();
+    return;
   }
   if (history && history.ok) {
     applySnsHistory(history);
@@ -2256,7 +2419,10 @@ async function onSignedIn(credential) {
     initGoogleSignIn();
     return;
   }
-  sessionToken = result.session_token;
+  switchSession({
+    session: result.session_token,
+    expiresAt: result.expires_at ?? null,
+  });
   saveSessionToken(sessionToken);
   // Sign-in just succeeded, so the gate (and its button) must not
   // stay on screen while the dashboard loads.
@@ -2300,9 +2466,9 @@ function initGoogleSignIn() {
 
 logoutBtn.addEventListener("click", () => {
   const endingSession = sessionToken;
-  snsAutoRefresher.stop();
-  sessionToken = null;
-  shareToken = null;
+  // Ends the session: stops the auto-refresh, drops whatever is
+  // still in flight for it and clears the data loaded for it.
+  switchSession();
   renderPrivacy();
   if (endingSession) {
     // Revoke the owner session server-side; local logout proceeds
@@ -2395,7 +2561,8 @@ async function enterWithShareToken(token, fromHash) {
   // screen until it lands on the dashboard, the expired screen,
   // or (for a stale saved copy) the sign-in gate.
   showLoading();
-  shareToken = token;
+  switchSession({ share: token });
+  const current = sessionTicket();
   if (fromHash) {
     // Keep a copy so reopening the app without the fragment (or a
     // restored tab) can resume this session.
@@ -2407,12 +2574,15 @@ async function enterWithShareToken(token, fromHash) {
   } catch {
     result = null;
   }
+  if (!current()) {
+    return;
+  }
   if (result && result.ok) {
     shareExpiresAt = result._share ? result._share.expires_at : null;
     loadDashboard();
     return;
   }
-  shareToken = null;
+  switchSession();
   renderPrivacy();
   // A dead token must not linger in storage: it would shadow the
   // sign-in restore on every later visit.
@@ -2465,14 +2635,14 @@ async function boot() {
     return;
   }
   if (entry.kind === "session") {
-    sessionToken = entry.token;
+    switchSession({ session: entry.token });
     if (await loadDashboard()) {
       return;
     }
     // The saved session expired or was rejected: drop it and fall
     // back to a saved share session, then to the gate.
     clearSavedSessionToken();
-    sessionToken = null;
+    switchSession();
     accountEl.textContent = "";
     const savedShare = loadSavedShareToken();
     if (savedShare) {
@@ -2503,7 +2673,11 @@ registerWebMcpTools(
       }),
       maskingOn,
     ),
-    () => sessionToken || shareToken || "",
+    // The key is the session epoch, so any sign-out, switch or end
+    // while a tool runs drops its answer; a session past its end
+    // time is refused (and ended) before and after the call.
+    () => (sessionToken || shareToken ? String(sessionEpoch) : ""),
+    { isExpired: checkSessionExpired },
   ),
 );
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { HIDDEN_ERROR, getModelContext, registerWebMcpTools, withPrivacyGuard, SESSION_CHANGED_ERROR, withSessionGuard } from "../src/webmcp.js";
+import { HIDDEN_ERROR, getModelContext, registerWebMcpTools, withPrivacyGuard, SESSION_CHANGED_ERROR, SESSION_EXPIRED_ERROR, withSessionGuard } from "../src/webmcp.js";
 
 function fakeModelContext() {
   const calls = [];
@@ -150,5 +150,36 @@ describe("withSessionGuard", () => {
     pending = guarded.execute({ x: 1 });
     release();
     expect(await pending).toEqual({ value: 1 });
+  });
+
+  it("refuses once the session has expired, even with the key unchanged", async () => {
+    let expired = false;
+    let release;
+    const execute = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ value: 1 });
+        }),
+    );
+    const [guarded] = withSessionGuard([{ name: "t", execute }], () => "session-a", {
+      isExpired: () => expired,
+    });
+
+    // Expired before the call: the tool never runs.
+    expired = true;
+    expect(await guarded.execute({})).toEqual({ error: SESSION_EXPIRED_ERROR });
+    expect(execute).not.toHaveBeenCalled();
+
+    // Expired while the tool ran: the result is dropped.
+    expired = false;
+    const pending = guarded.execute({});
+    expired = true;
+    release();
+    expect(await pending).toEqual({ error: SESSION_EXPIRED_ERROR });
+
+    expired = false;
+    const fine = guarded.execute({});
+    release();
+    expect(await fine).toEqual({ value: 1 });
   });
 });

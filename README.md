@@ -31,6 +31,8 @@ WebMCP is a Chrome origin trial: the tools work only with the Chrome flag on or 
 
 While the page's hide-numbers mode is on, every tool answers with an error instead of the data. A share-link view, which shows the numbers, does not count as hidden.
 
+The tools also answer with an error once the sign-in or share link has ended: after sign-out, when a share link's end time passes, or when the bridge refuses a saved sign-in. The page then clears what it loaded and shows the sign-in or expired screen, and a load that was still running for the old session is dropped, so a later sign-in never sees the earlier session's numbers.
+
 ## Develop and deploy
 
 - `npm test` runs the Vitest unit tests.

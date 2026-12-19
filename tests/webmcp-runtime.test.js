@@ -306,3 +306,271 @@ describe("WebMCP tools (runtime)", () => {
     expect((await tools.get("get_social_overview").execute({})).error).toMatch(/Sign in/);
   });
 });
+
+// Session lifetime: an expired share link, a fetch that lands after
+// its session ended, and a switch to another sign-in must never let
+// one session's numbers reach a tool call (or the screen) of another.
+describe("WebMCP tools across session changes (runtime)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    delete document.modelContext;
+    delete window.google;
+  });
+
+  function installModelContext() {
+    const tools = new Map();
+    document.modelContext = {
+      registerTool: vi.fn((tool) => {
+        tools.set(tool.name, tool);
+      }),
+    };
+    return tools;
+  }
+
+  function deferred() {
+    let resolve;
+    const promise = new Promise((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  // Lets the promise chains run with the (faked) clock standing still.
+  async function flush(turns = 500) {
+    for (let i = 0; i < turns; i += 1) {
+      await Promise.resolve();
+    }
+  }
+
+  // A bootstrap payload whose GA totals carry the given view count,
+  // so each session's numbers can be told apart.
+  const payloadWithViews = (views) =>
+    bootstrapPayload({
+      totals: {
+        ok: true,
+        data: {
+          rows: [
+            {
+              metricValues: [
+                { value: String(views) },
+                { value: "100" },
+                { value: "120" },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+  // Routes the bridge requests by what they ask for. handlers:
+  // bootstrap(params), validate(params), snsDetail(params),
+  // exchange(params); anything else answers an empty report.
+  function stubBridge(handlers) {
+    const calls = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url) => {
+        const side = stubBlogSide(url);
+        if (side) {
+          return side;
+        }
+        const params = new URL(String(url)).searchParams;
+        const action = params.get("action");
+        calls.push(action);
+        if (action === "bootstrap" && handlers.bootstrap) {
+          return jsonResponse(await handlers.bootstrap(params));
+        }
+        if (action === "sns_detail" && handlers.snsDetail) {
+          return jsonResponse(await handlers.snsDetail(params));
+        }
+        if (action === "exchange_session" && handlers.exchange) {
+          return jsonResponse(await handlers.exchange(params));
+        }
+        if (action === "revoke_session") {
+          return jsonResponse({ ok: true });
+        }
+        if (!action && params.get("share_token") && params.get("limit") === "1" && handlers.validate) {
+          return jsonResponse(await handlers.validate(params));
+        }
+        if (!action && !params.get("session_token") && !params.get("share_token")) {
+          return jsonResponse({ ok: false, status: 401, error: "sign in" });
+        }
+        return report([]);
+      }),
+    );
+    return calls;
+  }
+
+  const blogLoaded = () =>
+    document.getElementById("blog-article-body").textContent.includes(ARTICLE_TITLE);
+
+  it("refuses once a share link's expiry passes, with the token unchanged", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-19T00:00:00Z"));
+    vi.resetModules();
+    bootPage();
+    window.history.replaceState(null, "", "/#share=share-token-a");
+    const tools = installModelContext();
+    stubBridge({
+      validate: () => ({ ok: true, _share: { expires_at: "2026-12-19T01:00:00Z" } }),
+      bootstrap: () => payloadWithViews(1000),
+    });
+
+    await import("../src/main.js");
+    const { overviewState } = await import("../src/overview-state.js");
+    await until(blogLoaded);
+    expect((await tools.get("get_social_overview").execute({})).blogLast28Days.views).toBe(1000);
+
+    // Only the clock moves: the share token itself is still the same.
+    vi.setSystemTime(new Date("2026-12-19T01:00:01Z"));
+    const result = await tools.get("get_social_overview").execute({});
+    expect(result.error).toMatch(/expired/);
+    expect(result.blogLast28Days).toBeUndefined();
+    expect((await tools.get("list_blog_articles").execute({})).error).toBeTruthy();
+    // The page lands where a dead link lands, and the loaded numbers are gone.
+    expect(document.getElementById("share-expired").hidden).toBe(false);
+    expect(document.getElementById("dashboard").hidden).toBe(true);
+    expect(overviewState.gaTotals).toBeNull();
+  });
+
+  it("drops a dashboard load that lands after sign-out", async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    bootPage();
+    localStorage.setItem("ga-session-token", "session-a");
+    const tools = installModelContext();
+    const pending = deferred();
+    let bootstrapStarted = false;
+    stubBridge({
+      bootstrap: () => {
+        bootstrapStarted = true;
+        return pending.promise;
+      },
+    });
+
+    await import("../src/main.js");
+    const { overviewState } = await import("../src/overview-state.js");
+    await until(() => bootstrapStarted);
+    document.getElementById("logout").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    pending.resolve(payloadWithViews(1000));
+    await flush();
+
+    expect(overviewState.gaTotals).toBeNull();
+    expect(overviewState.detail).toBeNull();
+    expect(document.getElementById("dashboard").hidden).toBe(true);
+    expect(document.getElementById("gate").hidden).toBe(false);
+    expect((await tools.get("get_social_overview").execute({})).error).toBeTruthy();
+  });
+
+  it("never serves the old session's numbers after signing in again", async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    bootPage();
+    const tools = installModelContext();
+    let signIn = null;
+    window.google = {
+      accounts: {
+        id: {
+          initialize: ({ callback }) => {
+            signIn = callback;
+          },
+          renderButton: () => {},
+          disableAutoSelect: () => {},
+        },
+      },
+    };
+    const pendingB = deferred();
+    stubBridge({
+      exchange: (params) => ({
+        ok: true,
+        session_token: `session-${params.get("id_token")}`,
+        expires_at: "2099-01-01T00:00:00Z",
+      }),
+      bootstrap: (params) =>
+        params.get("session_token") === "session-a" ? payloadWithViews(1000) : pendingB.promise,
+    });
+
+    await import("../src/main.js");
+    const { overviewState } = await import("../src/overview-state.js");
+    await until(() => signIn !== null);
+    signIn({ credential: "a" });
+    await until(blogLoaded);
+    expect((await tools.get("get_social_overview").execute({})).blogLast28Days.views).toBe(1000);
+
+    document.getElementById("logout").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    signIn({ credential: "b" });
+    await flush();
+    // Session b is signed in but its own numbers have not landed yet.
+    const during = await tools.get("get_social_overview").execute({});
+    expect(during.error).toBeTruthy();
+    expect(during.blogLast28Days).toBeUndefined();
+
+    pendingB.resolve(payloadWithViews(2000));
+    // The blog table still holds session a's rows on the hidden page,
+    // so wait on session b's own totals instead.
+    await until(() => overviewState.gaTotals?.views === 2000);
+    expect((await tools.get("get_social_overview").execute({})).blogLast28Days.views).toBe(2000);
+  });
+
+  it("ends a restored session the bridge refuses, and serves nothing after", async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    bootPage();
+    localStorage.setItem("ga-session-token", "session-a");
+    const tools = installModelContext();
+    stubBridge({
+      bootstrap: () => payloadWithViews(1000),
+      snsDetail: () => ({ ok: false, status: 401, error: "session expired" }),
+    });
+
+    await import("../src/main.js");
+    const { overviewState } = await import("../src/overview-state.js");
+    await until(blogLoaded);
+
+    const posts = await tools.get("list_sns_posts").execute({ platform: "instagram" });
+    expect(posts.error).toBeTruthy();
+    expect(posts.posts).toBeUndefined();
+    expect(document.getElementById("gate").hidden).toBe(false);
+    expect(document.getElementById("gate-error").textContent).toContain("有効期限");
+    expect(localStorage.getItem("ga-session-token")).toBeFalsy();
+    expect(overviewState.gaTotals).toBeNull();
+    expect((await tools.get("get_social_overview").execute({})).error).toBeTruthy();
+  });
+
+  it("keeps a channel list fetched before sign-out out of the state", async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    bootPage();
+    localStorage.setItem("ga-session-token", "session-a");
+    const tools = installModelContext();
+    const pendingDetail = deferred();
+    let detailStarted = false;
+    stubBridge({
+      bootstrap: () => payloadWithViews(1000),
+      snsDetail: () => {
+        detailStarted = true;
+        return pendingDetail.promise;
+      },
+    });
+
+    await import("../src/main.js");
+    const { overviewState } = await import("../src/overview-state.js");
+    await until(blogLoaded);
+
+    const call = tools.get("list_sns_posts").execute({ platform: "instagram" });
+    await until(() => detailStarted);
+    document.getElementById("logout").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    pendingDetail.resolve({
+      ok: true,
+      action: "sns_detail",
+      detail_scope: "instagram",
+      collected_at: "2026-11-24T01:00:00Z",
+      instagram: instagramSection(),
+    });
+    expect((await call).error).toBeTruthy();
+    await flush();
+    expect(overviewState.detail).toBeNull();
+    expect(overviewState.detailScopes.instagram).toBe(false);
+  });
+});

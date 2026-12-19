@@ -59,16 +59,23 @@ export function withPrivacyGuard(tools, isHidden) {
 // The answer is dropped if the sign-in changed while a tool was running
 // (sign-out, another account, an expired or revoked session), so a result
 // fetched for one session is never handed out after it ends.
+// isExpired (optional) reports a session whose expiry has passed while its
+// key is still the same (a share link past its end time): it is checked
+// before the call and again right before the result is returned.
 export const SESSION_CHANGED_ERROR =
   'Not signed in, or the sign-in changed while the tool was running. Sign in on the page and try again.';
+export const SESSION_EXPIRED_ERROR =
+  'The sign-in or share link has expired. Sign in again (or open a new share link) on the page and try again.';
 
-export function withSessionGuard(tools, getSessionKey) {
+export function withSessionGuard(tools, getSessionKey, { isExpired = () => false } = {}) {
   return tools.map((tool) => ({
     ...tool,
     execute: async (input, options) => {
+      if (isExpired()) return { error: SESSION_EXPIRED_ERROR };
       const before = getSessionKey();
       if (!before) return { error: SESSION_CHANGED_ERROR };
       const result = await tool.execute(input, options);
+      if (isExpired()) return { error: SESSION_EXPIRED_ERROR };
       if (getSessionKey() !== before) return { error: SESSION_CHANGED_ERROR };
       return result;
     },
