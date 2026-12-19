@@ -106,6 +106,7 @@ import {
   withSessionGuard,
 } from "./webmcp.js";
 import { createSocialWebMcpTools } from "./webmcpTools.js";
+import { createSocialWebMcpWriteTools } from "./webmcpWriteTools.js";
 import { createAutoRefresher } from "./auto-refresh.js";
 import {
   SECTION_LOADING_TEXT,
@@ -2546,6 +2547,12 @@ async function issueShare() {
   }
 }
 
+function showRevokedShare() {
+  shareIssuedEl.hidden = true;
+  shareIssueRowEl.hidden = false;
+  shareStatusEl.textContent = "無効化しました";
+}
+
 shareIssueBtn.addEventListener("click", issueShare);
 shareReissueBtn.addEventListener("click", issueShare);
 shareRevokeBtn.addEventListener("click", async () => {
@@ -2554,10 +2561,25 @@ shareRevokeBtn.addEventListener("click", async () => {
   } catch {
     // Even if the call fails, hide the issued URL; the status line says so.
   }
-  shareIssuedEl.hidden = true;
-  shareIssueRowEl.hidden = false;
-  shareStatusEl.textContent = "無効化しました";
+  showRevokedShare();
 });
+
+// The owner session a WebMCP write tool may act for: the owner session
+// in effect (never a share link), still the one saved on this device
+// and not expired. isCurrent() holds while that same session is in
+// effect (same epoch and token, same saved copy) and not expired; the
+// write tools check it right before their request and again before
+// they touch the card or answer.
+function webMcpOwnerSession() {
+  if (!sessionToken || shareToken || checkSessionExpired()) {
+    return null;
+  }
+  const token = sessionToken;
+  const ticket = sessionTicket();
+  const isCurrent = () =>
+    ticket() && sessionToken === token && !shareToken && loadSavedSession().token === token;
+  return isCurrent() ? { token, isCurrent } : null;
+}
 shareCopyBtn.addEventListener("click", async () => {
   const url = shareUrlEl.value;
   if (!url) return;
@@ -2897,22 +2919,39 @@ function answerFreshWhenExpiryUnknown(tools) {
   }));
 }
 
-// WebMCP: expose read-only tools to AI agents in the browser (no-op
-// where the browser has no modelContext). With a known session end
-// time they read the state the dashboard already loaded; without one
-// they answer from a fresh request (above). The page lives as long
-// as the tools.
+// WebMCP: expose the read tools and the owner-only share-link write
+// tools to AI agents in the browser (no-op where the browser has no
+// modelContext). With a known session end time the read tools read the
+// state the dashboard already loaded; without one they answer from a
+// fresh request (above). The page lives as long as the tools.
 registerWebMcpTools(
   withSessionGuard(
     withPrivacyGuard(
-      answerFreshWhenExpiryUnknown(
-        createSocialWebMcpTools({
-          state: overviewState,
-          getBlogArticles: () => (blogArticlesLoaded ? blogArticles : null),
-          ensurePlatformScope,
-          isSignedIn,
+      [
+        ...answerFreshWhenExpiryUnknown(
+          createSocialWebMcpTools({
+            state: overviewState,
+            getBlogArticles: () => (blogArticlesLoaded ? blogArticles : null),
+            ensurePlatformScope,
+            isSignedIn,
+          }),
+        ),
+        // The share card's two actions, for the owner session only. A
+        // write needs no fresh read first: the bridge checks the
+        // session with the request itself and a refusal ends it.
+        ...createSocialWebMcpWriteTools({
+          ownerSession: webMcpOwnerSession,
+          isShareSession: () => Boolean(shareToken),
+          shareAction: (credentials, action) =>
+            shareAction(CONFIG.GAS_ENDPOINT, credentials, action),
+          endRefusedSession: endDeadSession,
+          showIssued: (token, expiresAt) => {
+            showIssuedShare(buildShareUrl(window.location.origin + APP_BASE, token), expiresAt);
+            shareStatusEl.textContent = "";
+          },
+          showRevoked: showRevokedShare,
         }),
-      ),
+      ],
       maskingOn,
     ),
     // The key is the session epoch, so any sign-out, switch or end

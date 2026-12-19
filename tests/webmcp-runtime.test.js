@@ -282,6 +282,8 @@ describe("WebMCP tools (runtime)", () => {
       "list_sns_posts",
       "list_blog_articles",
       "get_follower_history",
+      "issue_share_link",
+      "revoke_share_link",
     ]);
     await until(() =>
       document
@@ -1021,5 +1023,152 @@ describe("WebMCP tools across session changes (runtime)", () => {
     await flush();
     expect(overviewState.detail).toBeNull();
     expect(overviewState.detailScopes.instagram).toBe(false);
+  });
+});
+
+// The owner-only write tools as main.js wires them: they act for the
+// owner session saved on this device only, update the access-link card
+// as its buttons do, never return the link, and send nothing for a
+// share session, after sign-out, after another tab replaced the saved
+// session, or in hide-numbers mode. Mocked bridge only.
+describe("WebMCP write tools (runtime)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    delete document.modelContext;
+  });
+
+  const SECRET = "issued-share-secret";
+
+  function installModelContext() {
+    const tools = new Map();
+    document.modelContext = {
+      registerTool: vi.fn((tool) => {
+        tools.set(tool.name, tool);
+      }),
+    };
+    return tools;
+  }
+
+  function stubBridge({ shareAnswer = () => ({ ok: true }) } = {}) {
+    const shareCalls = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url) => {
+        const side = stubBlogSide(url);
+        if (side) {
+          return side;
+        }
+        const params = new URL(String(url)).searchParams;
+        const action = params.get("action");
+        if (action === "issue_share" || action === "revoke_share") {
+          shareCalls.push({ action, session: params.get("session_token") });
+          return jsonResponse(await shareAnswer(action, params));
+        }
+        if (action === "bootstrap") {
+          return jsonResponse(bootstrapPayload());
+        }
+        if (action === "revoke_session") {
+          return jsonResponse({ ok: true });
+        }
+        if (!action && params.get("share_token") && params.get("limit") === "1") {
+          return jsonResponse({ ok: true, _share: { expires_at: "2099-01-01T00:00:00Z" } });
+        }
+        return report([]);
+      }),
+    );
+    return shareCalls;
+  }
+
+  const blogLoaded = () =>
+    document.getElementById("blog-article-body").textContent.includes(ARTICLE_TITLE);
+
+  async function bootOwner(options) {
+    vi.useFakeTimers();
+    vi.resetModules();
+    bootPage();
+    saveOwnerSession("session-a");
+    const tools = installModelContext();
+    const shareCalls = stubBridge(options);
+    await import("../src/main.js");
+    await until(blogLoaded);
+    return { tools, shareCalls };
+  }
+
+  it("issues and turns off the access link for the owner, updating the card", async () => {
+    const { tools, shareCalls } = await bootOwner({
+      shareAnswer: (action) =>
+        action === "issue_share"
+          ? { ok: true, share_token: SECRET, expires_at: "2099-01-01T00:00:00Z" }
+          : { ok: true },
+    });
+    expect(document.getElementById("share-card").hidden).toBe(false);
+
+    const issued = await tools.get("issue_share_link").execute({});
+    expect(issued).toMatchObject({ ok: true, expiresAt: "2099-01-01T00:00:00Z" });
+    expect(JSON.stringify(issued)).not.toContain(SECRET);
+    expect(JSON.stringify(issued)).not.toContain("session-a");
+    expect(shareCalls).toEqual([{ action: "issue_share", session: "session-a" }]);
+    expect(document.getElementById("share-issued").hidden).toBe(false);
+    expect(document.getElementById("share-url").value).toContain(`#share=${SECRET}`);
+
+    expect(await tools.get("revoke_share_link").execute({})).toEqual({ ok: true, revoked: true });
+    expect(shareCalls[1]).toEqual({ action: "revoke_share", session: "session-a" });
+    expect(document.getElementById("share-issued").hidden).toBe(true);
+    expect(document.getElementById("share-status").textContent).toBe("無効化しました");
+  });
+
+  it("sends nothing after sign-out", async () => {
+    const { tools, shareCalls } = await bootOwner();
+    document.getElementById("logout").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    expect((await tools.get("issue_share_link").execute({})).error).toMatch(/Sign in/);
+    expect((await tools.get("revoke_share_link").execute({})).error).toMatch(/Sign in/);
+    expect(shareCalls).toEqual([]);
+  });
+
+  it("sends nothing once another tab replaced the saved session", async () => {
+    const { tools, shareCalls } = await bootOwner();
+    saveOwnerSession("session-b");
+    expect((await tools.get("issue_share_link").execute({})).error).toMatch(/Sign in/);
+    expect(shareCalls).toEqual([]);
+  });
+
+  it("does not show a link on the card when the owner signs out during the request", async () => {
+    let release;
+    const { tools, shareCalls } = await bootOwner({
+      shareAnswer: () =>
+        new Promise((resolve) => {
+          release = () => resolve({ ok: true, share_token: SECRET, expires_at: "2099-01-01T00:00:00Z" });
+        }),
+    });
+    const pending = tools.get("issue_share_link").execute({});
+    await until(() => shareCalls.length === 1);
+    document.getElementById("logout").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    release();
+    const result = await pending;
+    expect(result.error).toMatch(/Sign in/);
+    expect(JSON.stringify(result)).not.toContain(SECRET);
+    expect(document.getElementById("share-url").value).toBe("");
+  });
+
+  it("stays silent in hide-numbers mode", async () => {
+    const { tools, shareCalls } = await bootOwner();
+    document.getElementById("privacy-toggle").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    expect((await tools.get("issue_share_link").execute({})).error).toMatch(/hide-numbers/);
+    expect(shareCalls).toEqual([]);
+  });
+
+  it("refuses a share-link session", async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    bootPage();
+    window.history.replaceState(null, "", "/#share=share-token-a");
+    const tools = installModelContext();
+    const shareCalls = stubBridge();
+    await import("../src/main.js");
+    await until(blogLoaded);
+    expect((await tools.get("issue_share_link").execute({})).error).toMatch(/Only the owner/);
+    expect((await tools.get("revoke_share_link").execute({})).error).toMatch(/Only the owner/);
+    expect(shareCalls).toEqual([]);
   });
 });

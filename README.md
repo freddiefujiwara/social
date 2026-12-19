@@ -20,14 +20,23 @@ This app uses the same sign-in setup as health, asset, and tweet.
 
 ## WebMCP tools for AI agents
 
-The dashboard registers read-only [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools, so an AI agent in the browser can read the numbers without clicking through the tabs. They read what the dashboard has already loaded with the same sign-in or share link, and they stop answering after sign-out.
+The dashboard registers [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools, so an AI agent in the browser can read the numbers without clicking through the tabs. They read what the dashboard has already loaded with the same sign-in or share link, and they stop answering after sign-out.
+
+Read tools never change anything:
 
 - `get_social_overview`: follower counts per network and their total, the Instagram account's last-30-days figures, and the blog's GA totals for the last 28 days.
 - `list_sns_posts`: one network's recent posts with text, link, date, views, likes and comments, most viewed first (`platform`, `limit`). It loads the network's full list the same way opening its tab does.
 - `list_blog_articles`: blog articles with views, tags, publish date and scroll completion (`sort`, `tag`, `limit`).
 - `get_follower_history`: daily follower counts, newest day first (`days`).
 
-WebMCP is a Chrome origin trial: the tools work only with the Chrome flag on or with an origin-trial token, and other browsers ignore them. Code: `src/webmcp.js` (helper) and `src/webmcpTools.js` (tools).
+Write tools do what the 一時アクセスリンク card does. Like the card, they work only for the owner signed in with Google on this device, never for a share-link session. Nothing is posted to any social network.
+
+- `issue_share_link`: issues a new one-month access link. The previous link stops working at once. The tool does not return the link; it appears on the card, where the owner copies it.
+- `revoke_share_link`: turns the access link off at once.
+
+Both cannot be undone, so they are marked `destructiveHint`. Right before the request, a tool checks that the owner session is still in effect (same session epoch and token), is still the one saved on this device, and has not expired; after the answer it checks again before changing the card or answering. If the session ended, changed or expired, the tool answers with an error and the card is not changed. When the session's end time is not known, the bridge checks the session with the request itself, and a refusal signs the page out.
+
+WebMCP is a Chrome origin trial: the tools work only with the Chrome flag on or with an origin-trial token, and other browsers ignore them. Code: `src/webmcp.js` (helper), `src/webmcpTools.js` (read tools) and `src/webmcpWriteTools.js` (write tools).
 
 While the page's hide-numbers mode is on, every tool answers with an error instead of the data. A share-link view, which shows the numbers, does not count as hidden.
 
