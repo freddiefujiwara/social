@@ -18,6 +18,23 @@ This app uses the same sign-in setup as health, asset, and tweet.
 - As in asset, the app saves the Google ID token in localStorage (`ga-google-id-token`) and a copy of the share token in sessionStorage (`ga-share-token`). It reads them again on your next visit. Staging runs on the same origin, so it adds `:staging` to these keys to keep staging and production separate.
 - Only social-gas checks whether an account is allowed. The browser does not check the list of allowed email addresses.
 
+## WebMCP tools for AI agents
+
+The dashboard registers read-only [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools, so an AI agent in the browser can read the numbers without clicking through the tabs. They read what the dashboard has already loaded with the same sign-in or share link, and they stop answering after sign-out.
+
+- `get_social_overview`: follower counts per network and their total, the Instagram account's last-30-days figures, and the blog's GA totals for the last 28 days.
+- `list_sns_posts`: one network's recent posts with text, link, date, views, likes and comments, most viewed first (`platform`, `limit`). It loads the network's full list the same way opening its tab does.
+- `list_blog_articles`: blog articles with views, tags, publish date and scroll completion (`sort`, `tag`, `limit`).
+- `get_follower_history`: daily follower counts, newest day first (`days`).
+
+WebMCP is a Chrome origin trial: the tools work only with the Chrome flag on or with an origin-trial token, and other browsers ignore them. Code: `src/webmcp.js` (helper) and `src/webmcpTools.js` (tools).
+
+While the page's hide-numbers mode is on, every tool answers with an error instead of the data. A share-link view, which shows the numbers, does not count as hidden.
+
+The tools also answer with an error once the sign-in or share link has ended: after sign-out, when a share link's end time passes, or when the bridge refuses a saved sign-in. The page then clears what it loaded and shows the sign-in or expired screen, and a load that was still running for the old session is dropped, so a later sign-in never sees the earlier session's numbers.
+
+The sign-in and the share link are saved together with their end time and restored with it. A saved sign-in from before this change has no end time; for such a sign-in (or any whose end time is unknown) a tool does not answer from the loaded page but asks the bridge again and answers only from that fresh reply, and a refusal signs the page out.
+
 ## Develop and deploy
 
 - `npm test` runs the Vitest unit tests.
